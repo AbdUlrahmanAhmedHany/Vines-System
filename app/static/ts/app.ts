@@ -1694,12 +1694,28 @@ async function persistChanges(before: any, after: any) {
   }
 }
 
+// Saves still travelling to the database. A reload from the database waits until this is zero.
+let savesInFlight = 0;
+// Replace the page's data with what the database holds now. The saved copy moves with it: the app
+// saves by comparing the two, so a reload that left the saved copy behind would make the next save
+// try to write everything that changed in the meantime (other people's work, subtasks made by the
+// database) and fail.
+async function reloadFromDatabase() {
+  db = await loadSharedWorkspace();
+  syncedDb = structuredClone(db);
+}
 function save(): Promise<boolean> {
-  render();
+  try {
+    render();
+  } catch (error) {
+    // A drawing problem must never stop the change from being saved.
+    console.error(error);
+  }
   if (!SHARED_WRITES_ENABLED || !supabase || !syncedDb)
     return Promise.resolve(false);
   const next = structuredClone(db);
   let succeeded = true;
+  savesInFlight += 1;
   saveQueue = saveQueue
     .then(async () => {
       await persistChanges(syncedDb, next);
@@ -1716,7 +1732,10 @@ function save(): Promise<boolean> {
         await supabase?.auth.signOut();
       }
     });
-  return saveQueue.then(() => succeeded);
+  return saveQueue.then(() => {
+    savesInFlight -= 1;
+    return succeeded;
+  });
 }
 
 // Where a not-yet-registered person will be placed once they create a password.
@@ -3511,37 +3530,27 @@ $("exportCalendar").onclick = exportCalendar;
 $("adminAddMember").onclick = () => {
   if (isAdmin()) memberForm();
 };
-$("addDept").onclick = () => {
-  if (!isAdmin()) return; // creating departments is admin-only (departments_admin_write)
-  let n = $("deptName").value.trim();
-  if (
-    n &&
-    !db.departments.some((d) => d.name.toLowerCase() === n.toLowerCase())
-  ) {
-    db.departments.push({
-      id: uid(),
-      name: n,
-      head: $("deptHead").value || "",
-      description: "",
-    });
-    $("deptName").value = "";
-    save();
-  }
-};
-$("addProject").onclick = () => {
-  if (!isAdmin()) return; // creating projects is admin-only (projects_admin_write)
-  let n = $("projectName").value.trim();
-  if (n && !db.projects.some((p) => p.name.toLowerCase() === n.toLowerCase())) {
-    db.projects.push({
-      id: uid(),
-      name: n,
-      lead: $("projectLead").value || "",
-      description: "",
-    });
-    $("projectName").value = "";
-    save();
-  }
-};
+// Adding a department or project. Every way this can stop says why, so the button never seems dead.
+function addStructureItem(kind: "department" | "project") {
+  const isDept = kind === "department";
+  if (!isAdmin()) return alert(`Only the system admin can add a ${kind}.`);
+  const input = $(isDept ? "deptName" : "projectName") as HTMLInputElement;
+  const name = input.value.trim();
+  if (!name) return alert(`Type a name for the new ${kind} first.`);
+  const list = isDept ? db.departments : db.projects;
+  if (list.some((item: any) => item.name.toLowerCase() === name.toLowerCase()))
+    return alert(`A ${kind} called “${name}” already exists.`);
+  if (!syncedDb) return alert("The workspace is still loading. Try again in a moment.");
+  list.push(
+    isDept
+      ? { id: uid(), name, head: $("deptHead").value || "", description: "" }
+      : { id: uid(), name, lead: $("projectLead").value || "", description: "" },
+  );
+  input.value = "";
+  void save();
+}
+$("addDept").onclick = () => addStructureItem("department");
+$("addProject").onclick = () => addStructureItem("project");
 for (const listId of ["deptList", "projectList"]) {
   const list = $(listId);
   const pick = (target: EventTarget | null) => {
@@ -3574,6 +3583,46 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) window.location.reload();
 });
 void initializeSupabase();
+
+// Installable app. The service worker (served from the site root) makes the browser offer
+// installation; the button below uses that offer, or on iPhone/iPad (which has no install prompt)
+// explains how to add the site to the home screen.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {
+      /* the site works the same without it */
+    });
+  });
+}
+(() => {
+  const button = document.getElementById("installBtn");
+  if (!button) return;
+  const standalone = () =>
+    window.matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone === true;
+  const apple = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let offer: any = null;
+  const sync = () => button.classList.toggle("hidden", standalone() || !(offer || apple));
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    offer = event;
+    sync();
+  });
+  window.addEventListener("appinstalled", () => {
+    offer = null;
+    sync();
+  });
+  button.addEventListener("click", async () => {
+    if (offer) {
+      offer.prompt();
+      await offer.userChoice.catch(() => null);
+      offer = null;
+      sync();
+    } else {
+      alert("To install Vines on this device: tap the Share button in Safari, then choose “Add to Home Screen”.");
+    }
+  });
+  sync();
+})();
 
 // ---------------------------------------------------------------------------------------------
 // Tasks and subtasks: hierarchy, details, requests, comments, notifications
@@ -3737,7 +3786,7 @@ async function runRpc(name: string, args: any): Promise<boolean> {
   // Always reload: the screen then shows what the database really holds, which matters when two
   // people acted at nearly the same moment and only the first action counted.
   try {
-    db = await loadSharedWorkspace();
+    await reloadFromDatabase();
     render();
   } catch (e) {
     /* the error below is more useful */
@@ -4081,7 +4130,7 @@ function liveBusy() {
   const el = document.activeElement;
   const typing = el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
   return Boolean(
-    document.hidden || typing || $("modal").classList.contains("open") || document.getElementById("popup")?.classList.contains("open"),
+    document.hidden || savesInFlight > 0 || typing || $("modal").classList.contains("open") || document.getElementById("popup")?.classList.contains("open"),
   );
 }
 async function liveRefresh() {
@@ -4093,7 +4142,7 @@ async function liveRefresh() {
   liveRefreshing = true;
   livePending = false;
   try {
-    db = await loadSharedWorkspace();
+    await reloadFromDatabase();
     render();
   } catch {
     /* try again on the next signal */
