@@ -21716,6 +21716,7 @@ ${suffix}`;
     }
     sessionReady = true;
     startLiveUpdates();
+    void loadEmailPreference();
     syncedDb = structuredClone(db);
     openingSessionFor = "";
     paintChip();
@@ -24348,6 +24349,24 @@ END:VCALENDAR\r
   document.addEventListener("click", (event) => {
     const panel = document.getElementById("notifPanel");
     if (panel && !panel.classList.contains("hidden") && !event.target.closest("#notifPanel,#notifBtn")) panel.classList.add("hidden");
+  });
+  async function loadEmailPreference() {
+    const box = document.getElementById("notifEmail");
+    if (!box || !supabase || !authProfile) return;
+    try {
+      const { data } = await supabase.from("members").select("email_notifications").eq("id", authProfile.id).maybeSingle();
+      if (data) box.checked = data.email_notifications !== false;
+    } catch {
+    }
+  }
+  document.getElementById("notifEmail")?.addEventListener("change", async (event) => {
+    const box = event.currentTarget;
+    if (!supabase) return;
+    const { error } = await supabase.rpc("set_email_notifications", { p_on: box.checked });
+    if (error) {
+      box.checked = !box.checked;
+      alert("Could not change your email setting. Please try again.");
+    }
   });
   document.getElementById("notifReadAll")?.addEventListener(
     "click",

@@ -58,3 +58,15 @@ language sql as $$ delete from cron.job where jobid = job_id returning true $$;
 -- Supabase ships this helper; lock-rls-auto-enable.sql revokes access to it.
 create or replace function public.rls_auto_enable() returns event_trigger
 language plpgsql as $$ begin null; end $$;
+
+
+-- Stand-ins for Supabase's pg_net (HTTP posts, answers arrive later in net._http_response) and Vault.
+create schema if not exists net;
+create schema if not exists vault;
+create table net._http_response (id bigint primary key, status_code integer, content text, error_msg text);
+create table net.sent (id bigserial primary key, url text, body jsonb, headers jsonb);
+create or replace function net.http_post(url text, body jsonb default '{}', params jsonb default '{}',
+  headers jsonb default '{}', timeout_milliseconds integer default 5000) returns bigint
+language plpgsql as $$ declare v bigint; begin
+  insert into net.sent(url, body, headers) values (url, body, headers) returning id into v; return v; end $$;
+create table vault.decrypted_secrets (name text primary key, decrypted_secret text);

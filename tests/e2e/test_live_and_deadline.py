@@ -67,3 +67,14 @@ def test_refresh_waits_while_a_form_is_open_then_catches_up(open_app):
     assert "Late arrival" not in page.locator("#taskList").inner_text()  # form still open: nothing was reloaded
     page.click("#updateForm [data-close-modal]")
     until(page, "document.getElementById('taskList').innerText.includes('Late arrival')", timeout=8000)
+
+
+def test_bell_panel_email_switch_reads_and_saves_the_preference(open_app):
+    page = open_app(seed="DATA.members.forEach(function(m){ m.email_notifications = false; });")
+    page.click("#notifBtn")
+    box = page.locator("#notifEmail")
+    until(page, "document.getElementById('notifEmail').checked === false")
+    box.check()
+    until(page, "(window.__calls || []).some(c => c[0] === 'rpc' && c[1] === 'set_email_notifications')")
+    assert calls(page, "set_email_notifications")[-1] == {"p_on": True}
+    assert not page.errors

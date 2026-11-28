@@ -856,6 +856,7 @@ async function openWorkspace(user: any) {
   }
   sessionReady = true;
   startLiveUpdates();
+  void loadEmailPreference();
   syncedDb = structuredClone(db);
   openingSessionFor = "";
   paintChip();
@@ -4064,6 +4065,26 @@ document.getElementById("notifBtn")?.addEventListener("click", (event) => {
 document.addEventListener("click", (event) => {
   const panel = document.getElementById("notifPanel");
   if (panel && !panel.classList.contains("hidden") && !(event.target as HTMLElement).closest("#notifPanel,#notifBtn")) panel.classList.add("hidden");
+});
+// "Also email me these": each person's own switch for the email copies of their notifications.
+async function loadEmailPreference() {
+  const box = document.getElementById("notifEmail") as HTMLInputElement | null;
+  if (!box || !supabase || !authProfile) return;
+  try {
+    const { data } = await supabase.from("members").select("email_notifications").eq("id", authProfile.id).maybeSingle();
+    if (data) box.checked = data.email_notifications !== false;
+  } catch {
+    /* leave the box as it is */
+  }
+}
+document.getElementById("notifEmail")?.addEventListener("change", async (event) => {
+  const box = event.currentTarget as HTMLInputElement;
+  if (!supabase) return;
+  const { error } = await supabase.rpc("set_email_notifications", { p_on: box.checked });
+  if (error) {
+    box.checked = !box.checked;
+    alert("Could not change your email setting. Please try again.");
+  }
 });
 document.getElementById("notifReadAll")?.addEventListener("click", () =>
   markNotificationsRead((db.notifications || []).filter((n: any) => !n.read_at).map((n: any) => n.id)),

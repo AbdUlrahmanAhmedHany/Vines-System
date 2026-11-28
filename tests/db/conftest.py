@@ -33,6 +33,7 @@ MIGRATIONS = [
     "pending-members-plan.sql",
     "executive-permissions-alignment.sql",
     "task-subtasks-system.sql",
+    "email-notifications.sql",
 ]
 MIGRATIONS += [p.name for p in sorted((SHARED / "migrations").glob("*.sql"))] if (SHARED / "migrations").exists() else []
 
@@ -57,7 +58,7 @@ def database():
     for filename in MIGRATIONS:
         sql = (SHARED / "migrations" / filename if (SHARED / "migrations" / filename).exists() else SHARED / filename).read_text()
         # pg_cron is a Supabase extension; bootstrap.sql provides a stand-in cron schema.
-        sql = sql.replace("create extension if not exists pg_cron;", "")
+        sql = sql.replace("create extension if not exists pg_cron;", "").replace("create extension if not exists pg_net with schema extensions;", "")
         try:
             conn.execute(sql)
         except Exception as exc:  # surface which file broke
