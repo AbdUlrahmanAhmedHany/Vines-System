@@ -12,7 +12,8 @@ def test_president_who_is_not_admin_gets_executive_controls_only(open_app):
     assert not page.is_visible("#addDept") and not page.is_visible("#addProject")
     go(page, "members")
     actions = page.eval_on_selector_all("#memberList [data-action]", "e=>[...new Set(e.map(x=>x.dataset.action))]")
-    assert actions == []
+    # Everyone may open a read-only profile; nobody but the admin gets editing controls.
+    assert [a for a in actions if a != "view-profile"] == []
     go(page, "tasks")
     assert page.is_visible("#addTaskBtn")
     page.click("#addTaskBtn")

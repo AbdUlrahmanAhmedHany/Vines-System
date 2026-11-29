@@ -22824,11 +22824,11 @@ ${suffix}`;
       (m) => (!q || m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)) && (!df || deptsOf(m).includes(df)) && (!pf || m.projects.includes(pf))
     );
     $("memberList").innerHTML = `<div class="member header"><span>Member</span><span>Departments</span><span>Projects</span><span>Positions</span><span></span></div>` + (list.length ? list.map(
-      (m, i) => `<div class="member"><div class="person"><span class="avatar c${i % 4 + 1}${m.avatarPath ? " photo" : ""}"${m.avatarPath ? ` style="background-image:url('${esc(avatarUrl(m.avatarPath))}')"` : ""}>${initials(m.name)}</span><div><div class="row-title">${esc(m.name)}</div><div class="row-sub">${esc(m.email || "Club member")}${m.isClubAdmin ? " \xB7 System admin access" : ""}</div></div></div><div>${deptsOf(m).length ? deptsOf(m).map((d) => `<span class="chip">${esc(d)}</span>`).join(" ") : '<span class="quiet">No department</span>'}</div><div class="items">${m.projects.length ? m.projects.map((p) => `<span class="chip">${esc(p)}</span>`).join("") : '<span class="quiet">No project</span>'}</div><div>${memberRoles(
+      (m, i) => `<div class="member"><div class="person" data-action="view-profile" data-id="${esc(m.id)}" title="View profile"><span class="avatar c${i % 4 + 1}${m.avatarPath ? " photo" : ""}"${m.avatarPath ? ` style="background-image:url('${esc(avatarUrl(m.avatarPath))}')"` : ""}>${initials(m.name)}</span><div><div class="row-title">${esc(m.name)}</div><div class="row-sub">${esc(m.email || "Club member")}${m.isClubAdmin ? " \xB7 System admin access" : ""}</div></div></div><div>${deptsOf(m).length ? deptsOf(m).map((d) => `<span class="chip">${esc(d)}</span>`).join(" ") : '<span class="quiet">No department</span>'}</div><div class="items">${m.projects.length ? m.projects.map((p) => `<span class="chip">${esc(p)}</span>`).join("") : '<span class="quiet">No project</span>'}</div><div>${memberRoles(
         m
       ).map((r) => `<span class="badge role">${esc(r)}</span>`).concat(m.isClubOwner ? ['<span class="badge role">Admin</span>'] : []).join(
         " "
-      )}</div><div>${SHARED_WRITES_ENABLED && isAdmin() ? `<button class="btn ghost small" data-action="edit-member" data-id="${m.id}">Edit profile</button>${isOwner() && !m.isClubOwner ? `<button class="btn ghost small" data-action="toggle-system-access" data-id="${m.id}">${m.isClubAdmin ? "Revoke system access" : "Grant system access"}</button>` : ""}${m.status === "Pending invitation" ? `<button class="btn ghost small" data-action="resend-invitation" data-id="${m.id}">Send invitation</button>` : ""}${canRemoveMember(m) ? `<button class="btn danger small" data-action="remove-member" data-id="${m.id}">Remove</button>` : ""}` : SHARED_WRITES_ENABLED && canManageMember(m) ? `<button class="btn ghost small" data-action="assign-projects" data-id="${m.id}">Change assignments</button>` : ""}</div></div>`
+      )}</div><div><button class="btn ghost small" data-action="view-profile" data-id="${esc(m.id)}">View profile</button>${SHARED_WRITES_ENABLED && isAdmin() ? `<button class="btn ghost small" data-action="edit-member" data-id="${m.id}">Edit profile</button>${isOwner() && !m.isClubOwner ? `<button class="btn ghost small" data-action="toggle-system-access" data-id="${m.id}">${m.isClubAdmin ? "Revoke system access" : "Grant system access"}</button>` : ""}${m.status === "Pending invitation" ? `<button class="btn ghost small" data-action="resend-invitation" data-id="${m.id}">Send invitation</button>` : ""}${canRemoveMember(m) ? `<button class="btn danger small" data-action="remove-member" data-id="${m.id}">Remove</button>` : ""}` : SHARED_WRITES_ENABLED && canManageMember(m) ? `<button class="btn ghost small" data-action="assign-projects" data-id="${m.id}">Change assignments</button>` : ""}</div></div>`
     ).join("") : '<div class="empty"><strong>No members in this view yet.</strong>Add your team one department at a time.</div>');
   }
   function weekStart(d) {
@@ -23494,6 +23494,20 @@ END:VCALENDAR\r
       save();
     };
   }
+  function viewProfile(id) {
+    const m = person(id);
+    if (!m) return;
+    const pending = m.status === "Pending invitation";
+    const photo = m.avatarPath ? ` photo" style="background-image:url('${esc(avatarUrl(m.avatarPath))}')` : "";
+    const chips = (list, none) => list.length ? list.map((x) => `<span class="chip">${esc(x)}</span>`).join(" ") : `<span class="quiet">${none}</span>`;
+    const roles = pending ? ["Pending invitation"] : memberRoles(m).concat(m.isClubOwner ? ["Admin"] : []);
+    const row = (label, value) => `<dt>${label}</dt><dd>${value}</dd>`;
+    const phone = m.phone ? esc(m.phone) : '<span class="quiet">Not shared with you</span>';
+    openModal(
+      "Profile",
+      `<div class="profile-view"><div class="profile-view-head"><span class="avatar c1${photo}">${initials(m.name)}</span><div><div class="row-title">${esc(m.name)}</div><div>${roles.map((r) => `<span class="badge role">${esc(r)}</span>`).join(" ")}</div></div></div><dl>${row("Email", esc(m.email || "Not set"))}${row("Phone", phone)}${row("Faculty", m.faculty ? esc(m.faculty) : '<span class="quiet">Not added yet</span>')}${row("Year of study", m.studyYear ? `Year ${esc(String(m.studyYear))}` : '<span class="quiet">Not added yet</span>')}${row("Status", esc(m.status || ""))}${pending ? "" : row("Departments", chips(deptsOf(m), "No department"))}${pending ? "" : row("Projects", chips(m.projects || [], "No project"))}</dl><div class="form-actions"><button type="button" class="btn ghost" data-close-modal>Close</button></div></div>`
+    );
+  }
   function editMember(id) {
     let m = person(id);
     if (m) memberForm(m);
@@ -23782,6 +23796,9 @@ END:VCALENDAR\r
       return;
     }
     switch (target.dataset.action) {
+      case "view-profile":
+        viewProfile(target.dataset.id || "");
+        break;
       case "edit-member":
         editMember(target.dataset.id || "");
         break;
