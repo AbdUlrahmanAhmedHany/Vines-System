@@ -67,3 +67,68 @@ def test_refresh_waits_while_a_form_is_open_then_catches_up(open_app):
     assert "Late arrival" not in page.locator("#taskList").inner_text()  # form still open: nothing was reloaded
     page.click("#updateForm [data-close-modal]")
     until(page, "document.getElementById('taskList').innerText.includes('Late arrival')", timeout=8000)
+
+
+def open_structure(page, view):
+    page.click(f'.nav button[data-view="{view}"]')
+    page.wait_for_selector("#deptName" if view == "departments" else "#projectName")
+
+
+def test_adding_a_department_and_a_project_works(open_app):
+    page = open_app()
+    open_structure(page, "departments")
+    page.fill("#deptName", "Test Photography")
+    page.click("#addDept")
+    until(page, "window.__DATA.departments.some(d => d.name === 'Test Photography')")
+    open_structure(page, "projects")
+    page.fill("#projectName", "Test Documentary")
+    page.click("#addProject")
+    until(page, "window.__DATA.projects.some(d => d.name === 'Test Documentary')")
+    assert not page.native_dialogs and not page.errors
+    assert not page.locator("#popup.open").count()
+
+
+def test_adding_a_department_still_works_after_data_changed_behind_the_pages_back(open_app):
+    """Regression: a reload (live update or after an action) used to leave the page's 'last saved'
+    copy behind, so the next save tried to write everyone else's changes too and failed."""
+    page = open_app(seed=SEED)
+    tasks_view(page)
+    page.evaluate(
+        """() => {
+          const D = window.__DATA;
+          D.members.push(Object.assign({}, D.members[1], {id: 'm98', name: 'Added Elsewhere', email: 'else@vines.test'}));
+          D.tasks.push(Object.assign({}, D.tasks.find(t => t.id === 'st1'), {id: 'st9', title: 'Made by the database', parent_task_id: 'mt'}));
+          D.departments.push({id: 'dx', name: 'Test Elsewhere Dept', description: '', head_member_id: null});
+        }"""
+    )
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    until(page, "document.body.innerText.includes('Made by the database') || document.getElementById('taskList').innerText.includes('Produce 8 Reels')")
+    page.wait_for_timeout(900)
+    before = page.evaluate("window.__calls ? window.__calls.length : 0")
+    open_structure(page, "departments")
+    page.fill("#deptName", "Test Photography")
+    page.click("#addDept")
+    until(page, "window.__DATA.departments.some(d => d.name === 'Test Photography')")
+    page.wait_for_timeout(500)
+    assert not page.locator("#popup.open").count(), page.locator("#popup").inner_text()
+    written = page.evaluate("(window.__calls || []).slice(%d).filter(c => c[0] !== 'rpc').map(c => c.join(' '))" % before)
+    assert not any("tasks" in w or "members" in w for w in written), written
+    assert not page.errors
+
+
+def test_add_department_and_project_always_say_why_nothing_happened(open_app):
+    page = open_app()
+    open_structure(page, "departments")
+    page.click("#addDept")  # empty name
+    until(page, "document.getElementById('popup').classList.contains('open')")
+    assert "Type a name" in page.locator("#popup").inner_text()
+    page.click("#popupOk")
+    page.fill("#deptName", "videography")  # exists already (any capitalisation)
+    page.click("#addDept")
+    until(page, "document.getElementById('popup').classList.contains('open')")
+    assert "already exists" in page.locator("#popup").inner_text()
+    page.click("#popupOk")
+    open_structure(page, "projects")
+    page.click("#addProject")
+    until(page, "document.getElementById('popup').classList.contains('open')")
+    assert "Type a name" in page.locator("#popup").inner_text()

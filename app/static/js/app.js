@@ -22419,12 +22419,22 @@ ${suffix}`;
       }
     }
   }
+  var savesInFlight = 0;
+  async function reloadFromDatabase() {
+    db = await loadSharedWorkspace();
+    syncedDb = structuredClone(db);
+  }
   function save() {
-    render();
+    try {
+      render();
+    } catch (error) {
+      console.error(error);
+    }
     if (!SHARED_WRITES_ENABLED || !supabase || !syncedDb)
       return Promise.resolve(false);
     const next = structuredClone(db);
     let succeeded = true;
+    savesInFlight += 1;
     saveQueue = saveQueue.then(async () => {
       await persistChanges(syncedDb, next);
       syncedDb = next;
@@ -22439,7 +22449,10 @@ ${suffix}`;
         await supabase?.auth.signOut();
       }
     });
-    return saveQueue.then(() => succeeded);
+    return saveQueue.then(() => {
+      savesInFlight -= 1;
+      return succeeded;
+    });
   }
   async function savePendingPlan(member) {
     if (!supabase || !member?.id || !member.plan) return;
@@ -23852,34 +23865,24 @@ END:VCALENDAR\r
   $("adminAddMember").onclick = () => {
     if (isAdmin()) memberForm();
   };
-  $("addDept").onclick = () => {
-    if (!isAdmin()) return;
-    let n = $("deptName").value.trim();
-    if (n && !db.departments.some((d) => d.name.toLowerCase() === n.toLowerCase())) {
-      db.departments.push({
-        id: uid(),
-        name: n,
-        head: $("deptHead").value || "",
-        description: ""
-      });
-      $("deptName").value = "";
-      save();
-    }
-  };
-  $("addProject").onclick = () => {
-    if (!isAdmin()) return;
-    let n = $("projectName").value.trim();
-    if (n && !db.projects.some((p) => p.name.toLowerCase() === n.toLowerCase())) {
-      db.projects.push({
-        id: uid(),
-        name: n,
-        lead: $("projectLead").value || "",
-        description: ""
-      });
-      $("projectName").value = "";
-      save();
-    }
-  };
+  function addStructureItem(kind) {
+    const isDept = kind === "department";
+    if (!isAdmin()) return alert(`Only the system admin can add a ${kind}.`);
+    const input = $(isDept ? "deptName" : "projectName");
+    const name = input.value.trim();
+    if (!name) return alert(`Type a name for the new ${kind} first.`);
+    const list = isDept ? db.departments : db.projects;
+    if (list.some((item) => item.name.toLowerCase() === name.toLowerCase()))
+      return alert(`A ${kind} called \u201C${name}\u201D already exists.`);
+    if (!syncedDb) return alert("The workspace is still loading. Try again in a moment.");
+    list.push(
+      isDept ? { id: uid(), name, head: $("deptHead").value || "", description: "" } : { id: uid(), name, lead: $("projectLead").value || "", description: "" }
+    );
+    input.value = "";
+    void save();
+  }
+  $("addDept").onclick = () => addStructureItem("department");
+  $("addProject").onclick = () => addStructureItem("project");
   for (const listId of ["deptList", "projectList"]) {
     const list = $(listId);
     const pick = (target) => {
@@ -23910,6 +23913,40 @@ END:VCALENDAR\r
     if (event.persisted) window.location.reload();
   });
   void initializeSupabase();
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+      });
+    });
+  }
+  (() => {
+    const button = document.getElementById("installBtn");
+    if (!button) return;
+    const standalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+    const apple = /iphone|ipad|ipod/i.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+    let offer = null;
+    const sync = () => button.classList.toggle("hidden", standalone() || !(offer || apple));
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      offer = event;
+      sync();
+    });
+    window.addEventListener("appinstalled", () => {
+      offer = null;
+      sync();
+    });
+    button.addEventListener("click", async () => {
+      if (offer) {
+        offer.prompt();
+        await offer.userChoice.catch(() => null);
+        offer = null;
+        sync();
+      } else {
+        alert("To install Vines on this device: tap the Share button in Safari, then choose \u201CAdd to Home Screen\u201D.");
+      }
+    });
+    sync();
+  })();
   var expandedTasks = /* @__PURE__ */ new Set();
   var openDetailsId = "";
   var confirmAction = (message, okLabel = "Confirm") => window.vinesConfirm(message, okLabel);
@@ -24052,7 +24089,7 @@ END:VCALENDAR\r
   async function runRpc(name, args) {
     const { error } = await supabase.rpc(name, args);
     try {
-      db = await loadSharedWorkspace();
+      await reloadFromDatabase();
       render();
     } catch (e) {
     }
@@ -24360,7 +24397,7 @@ END:VCALENDAR\r
     const el = document.activeElement;
     const typing = el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
     return Boolean(
-      document.hidden || typing || $("modal").classList.contains("open") || document.getElementById("popup")?.classList.contains("open")
+      document.hidden || savesInFlight > 0 || typing || $("modal").classList.contains("open") || document.getElementById("popup")?.classList.contains("open")
     );
   }
   async function liveRefresh() {
@@ -24372,7 +24409,7 @@ END:VCALENDAR\r
     liveRefreshing = true;
     livePending = false;
     try {
-      db = await loadSharedWorkspace();
+      await reloadFromDatabase();
       render();
     } catch {
     } finally {

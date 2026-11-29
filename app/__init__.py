@@ -71,6 +71,25 @@ def create_app() -> Flask:
             return asset
         return send_from_directory(STATIC_DIR, filename)
 
+    def root_file(name: str, mimetype: str):
+        """Files that must be served from the site root (the service worker's scope is where it is served)."""
+        asset = _worker_asset_response(f"static/{name}")
+        response = asset if asset is not None else send_from_directory(STATIC_DIR, name)
+        response.headers["Content-Type"] = mimetype
+        # Browsers re-check these on every visit, so a new version reaches everyone quickly.
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @app.get("/manifest.webmanifest")
+    def web_app_manifest():
+        return root_file("manifest.webmanifest", "application/manifest+json")
+
+    @app.get("/sw.js")
+    def service_worker():
+        response = root_file("sw.js", "text/javascript; charset=utf-8")
+        response.headers["Service-Worker-Allowed"] = "/"
+        return response
+
     @app.get("/healthz")
     def healthcheck():
         return jsonify(status="ok", app="Vines Club Hub")
