@@ -3596,33 +3596,72 @@ if ("serviceWorker" in navigator) {
 }
 (() => {
   const button = document.getElementById("installBtn");
-  if (!button) return;
+  const banner = document.getElementById("installBanner");
+  if (!button || !banner) return;
   const standalone = () =>
     window.matchMedia("(display-mode: standalone)").matches || (navigator as any).standalone === true;
   const apple = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const STEPS = "Tap the Share button in Safari, then choose “Add to Home Screen”.";
+  const LATER_KEY = "vines-install-later";
+  const snoozed = () => {
+    try {
+      return Date.now() - Number(localStorage.getItem(LATER_KEY) || 0) < 7 * 86400000;
+    } catch {
+      return false;
+    }
+  };
   let offer: any = null;
-  const sync = () => button.classList.toggle("hidden", standalone() || !(offer || apple));
-  window.addEventListener("beforeinstallprompt", (event) => {
-    event.preventDefault();
-    offer = event;
-    sync();
-  });
-  window.addEventListener("appinstalled", () => {
-    offer = null;
-    sync();
-  });
-  button.addEventListener("click", async () => {
+  let bannerTimer: number | undefined;
+  const canInstall = () => !standalone() && Boolean(offer || apple);
+  const sync = () => {
+    button.classList.toggle("hidden", !canInstall());
+    if (!canInstall()) banner.classList.add("hidden");
+  };
+  // The banner appears by itself a moment after the page opens, on the sign-in screen too, unless it
+  // was dismissed in the last week. The top-bar button stays available either way.
+  const showBannerSoon = () => {
+    window.clearTimeout(bannerTimer);
+    if (!canInstall() || snoozed()) return;
+    if (apple && !offer) (document.getElementById("installHint") as HTMLElement).textContent = STEPS;
+    bannerTimer = window.setTimeout(() => {
+      if (canInstall() && !snoozed()) banner.classList.remove("hidden");
+    }, 1500);
+  };
+  const install = async () => {
+    banner.classList.add("hidden");
     if (offer) {
       offer.prompt();
       await offer.userChoice.catch(() => null);
       offer = null;
       sync();
     } else {
-      alert("To install Vines on this device: tap the Share button in Safari, then choose “Add to Home Screen”.");
+      alert(`To install Vines on this device: ${STEPS.charAt(0).toLowerCase()}${STEPS.slice(1)}`);
+    }
+  };
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    offer = event;
+    sync();
+    showBannerSoon();
+  });
+  window.addEventListener("appinstalled", () => {
+    offer = null;
+    sync();
+  });
+  button.addEventListener("click", install);
+  document.getElementById("installBannerGo")?.addEventListener("click", install);
+  document.getElementById("installBannerLater")?.addEventListener("click", () => {
+    banner.classList.add("hidden");
+    try {
+      localStorage.setItem(LATER_KEY, String(Date.now()));
+    } catch {
+      /* it simply asks again next time */
     }
   });
   sync();
+  showBannerSoon();
 })();
+
 
 // ---------------------------------------------------------------------------------------------
 // Tasks and subtasks: hierarchy, details, requests, comments, notifications
