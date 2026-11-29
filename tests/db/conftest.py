@@ -33,6 +33,7 @@ MIGRATIONS = [
     "pending-members-plan.sql",
     "executive-permissions-alignment.sql",
     "task-subtasks-system.sql",
+    "invited-role-activation-fix.sql",
 ]
 MIGRATIONS += [p.name for p in sorted((SHARED / "migrations").glob("*.sql"))] if (SHARED / "migrations").exists() else []
 
