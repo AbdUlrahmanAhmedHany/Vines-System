@@ -1021,20 +1021,6 @@ textarea:focus {
   color: #587361;
   padding: 5px 0 0;
 }
-.system-note {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  background: #f0f4e9;
-  color: #68796e;
-  padding: 10px 13px;
-  border-radius: 12px;
-  font-size: 11px;
-  margin-top: 17px;
-}
-.system-note b {
-  color: #3c6346;
-}
 .tagline {
   display: inline-flex;
   align-items: center;
@@ -2207,3 +2193,39 @@ textarea:focus {
 .install-text { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 13px; }
 .install-text span { opacity: .75; }
 @media (max-width: 520px) { .install-banner { flex-wrap: wrap; } .install-text { flex-basis: calc(100% - 60px); } }
+
+.person[data-action="view-profile"] {
+  cursor: pointer;
+}
+.person[data-action="view-profile"]:hover .row-title {
+  text-decoration: underline;
+}
+.profile-view {
+  display: grid;
+  gap: 14px;
+}
+.profile-view-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.profile-view-head .avatar {
+  width: 64px;
+  height: 64px;
+  font-size: 22px;
+  flex: none;
+}
+.profile-view dl {
+  display: grid;
+  grid-template-columns: minmax(90px, max-content) minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0;
+}
+.profile-view dt {
+  color: var(--muted, #68796e);
+  font-size: 12px;
+}
+.profile-view dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
