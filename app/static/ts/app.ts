@@ -2186,7 +2186,7 @@ function renderHome() {
   const cards: any[] = [];
   if (mode !== "member")
     cards.push([
-      "People",
+      "Members",
       people.length,
       "♙",
       mode === "head" ? scopeNote : "across the club",
@@ -2387,6 +2387,7 @@ function renderAdministration() {
     ["Members", registeredMembers().length, "♙", "registered members"],
     ["Pending", pending.length, "✉", "invitation setup"],
     ["Departments", db.departments.length, "⌘", "skill teams"],
+    ["Projects", db.projects.length, "▶", "productions"],
   ]
     .map(
       ([label, value, icon, foot]) =>

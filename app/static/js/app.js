@@ -22798,7 +22798,7 @@ ${suffix}`;
     const cards = [];
     if (mode !== "member")
       cards.push([
-        "People",
+        "Members",
         people.length,
         "\u2659",
         mode === "head" ? scopeNote : "across the club"
@@ -22947,7 +22947,8 @@ ${suffix}`;
     $("adminStats").innerHTML = [
       ["Members", registeredMembers().length, "\u2659", "registered members"],
       ["Pending", pending.length, "\u2709", "invitation setup"],
-      ["Departments", db.departments.length, "\u2318", "skill teams"]
+      ["Departments", db.departments.length, "\u2318", "skill teams"],
+      ["Projects", db.projects.length, "\u25B6", "productions"]
     ].map(
       ([label, value, icon, foot]) => `<div class="stat"><div class="stat-label"><span class="stat-ico">${icon}</span>${label}</div><strong>${value}</strong><div class="stat-foot">${foot}</div></div>`
     ).join("");
