@@ -2423,7 +2423,7 @@ function renderAdministration() {
                   ),
                 )
               : null;
-            return `<div class="row"><div><div class="row-title">${esc(member.name)}</div><div class="row-sub">${esc(member.email)}</div><div class="row-sub">Planned: ${esc(planned || "Member")}${extras ? ` · ${esc(extras)}` : ""}${left === null ? "" : ` · removed in ${left} day${left === 1 ? "" : "s"} if not accepted`}</div></div><div class="controls"><span class="badge role">Pending invitation</span><button class="btn ghost small" type="button" data-edit-pending="${esc(member.id)}">Edit plan</button><button class="btn ghost small" type="button" data-resend="${esc(member.email)}">Resend invitation</button></div></div>`;
+            return `<div class="row"><div><div class="row-title">${esc(member.name)}</div><div class="row-sub">${esc(member.email)}</div><div class="row-sub">Planned: ${esc(planned || "Member")}${extras ? ` · ${esc(extras)}` : ""}${left === null ? "" : ` · removed in ${left} day${left === 1 ? "" : "s"} if not accepted`}</div></div><div class="controls"><span class="badge role">Pending invitation</span><button class="btn ghost small" type="button" data-edit-pending="${esc(member.id)}">Edit plan</button><button class="btn ghost small" type="button" data-resend="${esc(member.email)}">Resend invitation</button><button class="btn danger small" type="button" data-delete-pending="${esc(member.id)}">Delete</button></div></div>`;
           },
         )
         .join("")
@@ -2437,6 +2437,13 @@ $("pendingInvitations").addEventListener("click", async (event) => {
   if (editButton && isAdmin()) {
     const target = person(editButton.dataset.editPending || "");
     if (target) memberForm(target);
+    return;
+  }
+  const deleteButton = (event.target as HTMLElement).closest<HTMLButtonElement>(
+    "[data-delete-pending]",
+  );
+  if (deleteButton && isAdmin()) {
+    removeMember(deleteButton.dataset.deletePending || "");
     return;
   }
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>(
@@ -3181,7 +3188,14 @@ function removeMember(id: string) {
   const headed =
     db.departments.filter((d) => d.head === id).length +
     db.projects.filter((p) => p.lead === id).length;
-  const items = [
+  const pending = m.status === "Pending invitation";
+  const items = pending
+    ? [
+        "The invitation link stops working and their login is deleted.",
+        "The planned position, departments and projects are discarded.",
+        "They are not a member yet, so nothing else in the club changes. You can invite them again later.",
+      ]
+    : [
     "Their profile and Supabase login are deleted. They can no longer sign in.",
     "They are taken out of every department and project.",
     assigned
@@ -3191,15 +3205,16 @@ function removeMember(id: string) {
       ? `${headed} department${headed === 1 ? "" : "s"} or project${headed === 1 ? "" : "s"} they lead will have no head.`
       : "",
   ].filter(Boolean);
+  const noun = pending ? "invitation" : "member";
   openModal(
-    "Remove member",
-    `<p>Remove <strong>${esc(m.name)}</strong> from the club completely?</p><ul style="padding-left:18px;margin:10px 0">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul><p><strong>This cannot be undone.</strong></p><div class="note" id="removeMemberError" role="alert" hidden></div><div class="form-actions" style="margin-top:16px"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button type="button" class="btn danger" id="confirmRemoveMember">Remove member</button></div>`,
+    pending ? "Delete invitation" : "Remove member",
+    `<p>${pending ? `Delete the pending invitation for <strong>${esc(m.name)}</strong> (${esc(m.email)})?` : `Remove <strong>${esc(m.name)}</strong> from the club completely?`}</p><ul style="padding-left:18px;margin:10px 0">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul><p><strong>This cannot be undone.</strong></p><div class="note" id="removeMemberError" role="alert" hidden></div><div class="form-actions" style="margin-top:16px"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button type="button" class="btn danger" id="confirmRemoveMember">${pending ? "Delete invitation" : "Remove member"}</button></div>`,
   );
   const confirm = $("confirmRemoveMember");
   confirm.onclick = async () => {
     const problem = $("removeMemberError");
     confirm.disabled = true;
-    confirm.textContent = "Removing…";
+    confirm.textContent = pending ? "Deleting…" : "Removing…";
     problem.hidden = true;
     let removed = false;
     try {
@@ -3215,7 +3230,7 @@ function removeMember(id: string) {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok)
-        throw new Error(result.error || "Could not remove this member.");
+        throw new Error(result.error || `Could not remove this ${noun}.`);
       removed = true;
     } catch (error) {
       problem.textContent =

@@ -22968,7 +22968,7 @@ ${suffix}`;
             (new Date(member.planExpires).getTime() - Date.now()) / 864e5
           )
         ) : null;
-        return `<div class="row"><div><div class="row-title">${esc(member.name)}</div><div class="row-sub">${esc(member.email)}</div><div class="row-sub">Planned: ${esc(planned || "Member")}${extras ? ` \xB7 ${esc(extras)}` : ""}${left === null ? "" : ` \xB7 removed in ${left} day${left === 1 ? "" : "s"} if not accepted`}</div></div><div class="controls"><span class="badge role">Pending invitation</span><button class="btn ghost small" type="button" data-edit-pending="${esc(member.id)}">Edit plan</button><button class="btn ghost small" type="button" data-resend="${esc(member.email)}">Resend invitation</button></div></div>`;
+        return `<div class="row"><div><div class="row-title">${esc(member.name)}</div><div class="row-sub">${esc(member.email)}</div><div class="row-sub">Planned: ${esc(planned || "Member")}${extras ? ` \xB7 ${esc(extras)}` : ""}${left === null ? "" : ` \xB7 removed in ${left} day${left === 1 ? "" : "s"} if not accepted`}</div></div><div class="controls"><span class="badge role">Pending invitation</span><button class="btn ghost small" type="button" data-edit-pending="${esc(member.id)}">Edit plan</button><button class="btn ghost small" type="button" data-resend="${esc(member.email)}">Resend invitation</button><button class="btn danger small" type="button" data-delete-pending="${esc(member.id)}">Delete</button></div></div>`;
       }
     ).join("") : '<div class="empty"><strong>Everyone is set up.</strong>New profiles waiting to register will appear here.</div>';
   }
@@ -22979,6 +22979,13 @@ ${suffix}`;
     if (editButton && isAdmin()) {
       const target = person(editButton.dataset.editPending || "");
       if (target) memberForm(target);
+      return;
+    }
+    const deleteButton = event.target.closest(
+      "[data-delete-pending]"
+    );
+    if (deleteButton && isAdmin()) {
+      removeMember(deleteButton.dataset.deletePending || "");
       return;
     }
     const button = event.target.closest(
@@ -23570,21 +23577,27 @@ END:VCALENDAR\r
     if (!m || !canRemoveMember(m)) return;
     const assigned = db.tasks.filter((t) => t.assignee === id).length;
     const headed = db.departments.filter((d) => d.head === id).length + db.projects.filter((p) => p.lead === id).length;
-    const items = [
+    const pending = m.status === "Pending invitation";
+    const items = pending ? [
+      "The invitation link stops working and their login is deleted.",
+      "The planned position, departments and projects are discarded.",
+      "They are not a member yet, so nothing else in the club changes. You can invite them again later."
+    ] : [
       "Their profile and Supabase login are deleted. They can no longer sign in.",
       "They are taken out of every department and project.",
       assigned ? `${assigned} task${assigned === 1 ? "" : "s"} assigned to them ${assigned === 1 ? "is" : "are"} deleted, with ${assigned === 1 ? "its" : "their"} progress updates.` : "",
       headed ? `${headed} department${headed === 1 ? "" : "s"} or project${headed === 1 ? "" : "s"} they lead will have no head.` : ""
     ].filter(Boolean);
+    const noun = pending ? "invitation" : "member";
     openModal(
-      "Remove member",
-      `<p>Remove <strong>${esc(m.name)}</strong> from the club completely?</p><ul style="padding-left:18px;margin:10px 0">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul><p><strong>This cannot be undone.</strong></p><div class="note" id="removeMemberError" role="alert" hidden></div><div class="form-actions" style="margin-top:16px"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button type="button" class="btn danger" id="confirmRemoveMember">Remove member</button></div>`
+      pending ? "Delete invitation" : "Remove member",
+      `<p>${pending ? `Delete the pending invitation for <strong>${esc(m.name)}</strong> (${esc(m.email)})?` : `Remove <strong>${esc(m.name)}</strong> from the club completely?`}</p><ul style="padding-left:18px;margin:10px 0">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul><p><strong>This cannot be undone.</strong></p><div class="note" id="removeMemberError" role="alert" hidden></div><div class="form-actions" style="margin-top:16px"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button type="button" class="btn danger" id="confirmRemoveMember">${pending ? "Delete invitation" : "Remove member"}</button></div>`
     );
     const confirm = $("confirmRemoveMember");
     confirm.onclick = async () => {
       const problem = $("removeMemberError");
       confirm.disabled = true;
-      confirm.textContent = "Removing\u2026";
+      confirm.textContent = pending ? "Deleting\u2026" : "Removing\u2026";
       problem.hidden = true;
       let removed = false;
       try {
@@ -23600,7 +23613,7 @@ END:VCALENDAR\r
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok)
-          throw new Error(result.error || "Could not remove this member.");
+          throw new Error(result.error || `Could not remove this ${noun}.`);
         removed = true;
       } catch (error) {
         problem.textContent = error instanceof Error ? error.message : "Could not remove this member.";
