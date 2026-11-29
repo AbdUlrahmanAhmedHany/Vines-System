@@ -34,6 +34,7 @@ MIGRATIONS = [
     "executive-permissions-alignment.sql",
     "task-subtasks-system.sql",
     "invited-role-activation-fix.sql",
+    "four-roles-uniqueness.sql",
 ]
 MIGRATIONS += [p.name for p in sorted((SHARED / "migrations").glob("*.sql"))] if (SHARED / "migrations").exists() else []
 
@@ -145,6 +146,12 @@ class World:
             "insert into public.member_positions(member_id, position_id, department_id, project_id) "
             "select %s, p.id, %s, %s from public.positions p where p.name = %s",
             (self.members[who]["id"], dept, project, position),
+        )
+
+    def vacate(self, position):
+        """Remove whoever holds a President / Vice President post so it can be filled again."""
+        self.conn.execute(
+            "delete from public.member_positions mp using public.positions p where p.id=mp.position_id and p.name=%s", (position,)
         )
 
     def in_dept(self, who, dept):

@@ -56,6 +56,8 @@ def state(w, member):
     ],
 )
 def test_planned_global_roles_are_applied(club, plan, role, positions):
+    club.vacate("President")
+    club.vacate("Vice President")
     invitee = pending(club, plan)
     activate_as_server(club, invitee)
     assert state(club, invitee) == (role, "Active", positions)
@@ -66,7 +68,7 @@ def test_a_planned_department_head_becomes_head_of_that_department(club):
     dept = club.dept("Test Planned Dept")
     invitee = pending(club, {"clubRole": "Department Head", "headScope": "Test Planned Dept"})
     activate_as_server(club, invitee)
-    assert state(club, invitee) == ("Department head", "Active", ["Department Head"])
+    assert state(club, invitee) == ("Head", "Active", ["Department Head"])
     assert club.q1("select head_member_id from public.departments where id=%s", (dept,)) == invitee["id"]
     assert club.q1("select count(*) from public.member_departments where member_id=%s and department_id=%s", (invitee["id"], dept)) == 1
 
@@ -75,11 +77,12 @@ def test_a_planned_project_head_leads_that_project(club):
     proj = club.project("Test Planned Project")
     invitee = pending(club, {"clubRole": "Project Head", "headScope": "Test Planned Project"})
     activate_as_server(club, invitee)
-    assert state(club, invitee) == ("Project lead", "Active", ["Project Head"])
+    assert state(club, invitee) == ("Head", "Active", ["Project Head"])
     assert club.q1("select project_lead_id from public.projects where id=%s", (proj,)) == invitee["id"]
 
 
 def test_president_or_vp_can_also_be_a_head_and_join_planned_departments_and_projects(club):
+    club.vacate("Vice President")
     dept = club.dept("Test Second Dept")
     club.dept("Test Joined Dept")
     club.project("Test Joined Project")
@@ -91,7 +94,8 @@ def test_president_or_vp_can_also_be_a_head_and_join_planned_departments_and_pro
     activate_as_server(club, invitee)
     role, status, positions = state(club, invitee)
     assert (role, status) == ("Vice President", "Active")
-    assert positions == ["Department Head", "Vice President"]
+    # Departments and projects planned for a Vice President are the ones they head.
+    assert positions == ["Department Head", "Department Head", "Project Head", "Vice President"]
     assert club.q1("select head_member_id from public.departments where id=%s", (dept,)) == invitee["id"]
     assert club.q1("select count(*) from public.member_departments where member_id=%s", (invitee["id"],)) == 2
     assert club.q1("select count(*) from public.project_assignments where member_id=%s", (invitee["id"],)) == 1
@@ -114,6 +118,7 @@ def test_signed_in_members_still_cannot_change_roles(club):
 
 def test_the_exception_covers_only_the_member_being_activated(club):
     """While one invitation is being activated, nobody else's role (or a system-admin flag) can change."""
+    club.vacate("President")
     invitee = pending(club, {"clubRole": "President"})
     other = pending(club, {})
     club.conn.execute("select set_config('request.jwt.claims', %s, true)", (json.dumps({"role": "service_role"}),))
