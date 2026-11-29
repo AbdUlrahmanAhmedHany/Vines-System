@@ -1105,41 +1105,20 @@ async function loadSharedWorkspace() {
   });
   const departmentHeads = new Map<string, string>();
   const projectHeads = new Map<string, string>();
-  const headScopeByMember = new Map<string, string>();
   memberPositions.forEach((item: any) => {
     const position = positionNames.get(item.position_id);
-    if (position === "Department Head" && item.department_id) {
+    if (position === "Department Head" && item.department_id)
       departmentHeads.set(item.department_id, item.member_id);
-      headScopeByMember.set(
-        item.member_id,
-        departmentNames.get(item.department_id) || "",
-      );
-    }
-    if (position === "Project Head" && item.project_id) {
+    if (position === "Project Head" && item.project_id)
       projectHeads.set(item.project_id, item.member_id);
-      headScopeByMember.set(
-        item.member_id,
-        projectNames.get(item.project_id) || "",
-      );
-    }
   });
   departments.forEach((item: any) => {
-    if (item.head_member_id && !departmentHeads.has(item.id)) {
+    if (item.head_member_id && !departmentHeads.has(item.id))
       departmentHeads.set(item.id, item.head_member_id);
-      headScopeByMember.set(
-        item.head_member_id,
-        departmentNames.get(item.id) || "",
-      );
-    }
   });
   projects.forEach((item: any) => {
-    if (item.project_lead_id && !projectHeads.has(item.id)) {
+    if (item.project_lead_id && !projectHeads.has(item.id))
       projectHeads.set(item.id, item.project_lead_id);
-      headScopeByMember.set(
-        item.project_lead_id,
-        projectNames.get(item.id) || "",
-      );
-    }
   });
   // Progress is counted in the database, so it is right even when this person sees only some subtasks.
   const progress: Record<string, { total: number; completed: number; blocked: number }> = {};
@@ -1171,6 +1150,12 @@ async function loadSharedWorkspace() {
       status: item.status,
     })),
     members: members.map((item) => {
+      const headDepartments = departments
+        .filter((d: any) => departmentHeads.get(d.id) === item.id)
+        .map((d: any) => d.name);
+      const headProjects = projects
+        .filter((p: any) => projectHeads.get(p.id) === item.id)
+        .map((p: any) => p.name);
       const memberDeptList = departmentsByMember.get(item.id) || [];
       const legacyDepartment = departmentNames.get(item.department_id);
       if (legacyDepartment && !memberDeptList.includes(legacyDepartment))
@@ -1190,18 +1175,16 @@ async function loadSharedWorkspace() {
         id: item.id,
         name: item.name,
         email: item.email,
+        // Four roles: President, Vice President, Head, Member. The older two kinds of head are one role now,
+        // and anyone who heads something counts as a Head even if their stored role is older.
         clubRole:
-          item.club_role === "Department head"
-            ? "Department Head"
-            : item.club_role === "Project lead" || item.club_role === "Head"
-              ? "Project Head"
-              : item.club_role,
-        extraRole: ["President", "Vice President"].includes(item.club_role)
-          ? (rolesByMember.get(item.id) || []).find((name) =>
-              ["Department Head", "Project Head"].includes(name),
-            ) || ""
-          : "",
-        headScope: headScopeByMember.get(item.id) || "",
+          ["Department head", "Project lead", "Head"].includes(item.club_role) ||
+          (item.club_role === "Member" && (headDepartments.length || headProjects.length))
+            ? "Head"
+            : item.club_role,
+        // What this person heads (several departments and projects are allowed).
+        headDepartments,
+        headProjects,
         isClubAdmin: item.is_club_admin,
         isClubOwner: Boolean(item.is_club_owner),
         status: item.status,
@@ -1365,12 +1348,23 @@ function byName(items: any[], name: string) {
   return items.find((item) => item.name === name)?.id || null;
 }
 
+// The database refuses overlapping posts; say so in plain words.
+function friendlyDbMessage(table: string, message: string) {
+  if (/members_one_executive_idx/.test(message))
+    return "There is already a President or Vice President in that post. Change their position first.";
+  if (/member_positions_one_head_per_department/.test(message))
+    return "That department already has a head. Change the current head first.";
+  if (/member_positions_one_head_per_project/.test(message))
+    return "That project already has a head. Change the current head first.";
+  return `${table}: ${message}`;
+}
+
 async function writeTable(table: string, rows: any[], onConflict = "") {
   if (!rows.length) return;
   const { error } = await supabase!
     .from(table)
     .upsert(rows, onConflict ? { onConflict } : undefined);
-  if (error) throw new Error(`${table}: ${error.message}`);
+  if (error) throw new Error(friendlyDbMessage(table, error.message));
 }
 
 async function deleteRows(table: string, filters: Record<string, string>) {
@@ -1408,13 +1402,11 @@ async function persistChanges(before: any, after: any) {
         id: member.id,
         name: member.name,
         email: member.email.trim().toLowerCase(),
-        club_role: ["President", "Vice President"].includes(member.clubRole)
+        club_role: ["President", "Vice President", "Head"].includes(
+          member.clubRole,
+        )
           ? member.clubRole
-          : member.clubRole === "Department Head"
-            ? "Department head"
-            : member.clubRole === "Project Head"
-              ? "Project lead"
-              : "Member",
+          : "Member",
         department_id: null,
         is_club_admin: Boolean(member.isClubAdmin),
         status: member.status || "Pending invitation",
@@ -1523,39 +1515,66 @@ async function persistChanges(before: any, after: any) {
   }
 
   if (isAdmin()) {
+    const sorted = (list: string[] = []) => [...list].sort();
     const changedPositions = after.members.filter((member: any) => {
       const old = before.members.find((row: any) => row.id === member.id);
       return (
         !old ||
         old.clubRole !== member.clubRole ||
-        old.extraRole !== member.extraRole ||
-        old.headScope !== member.headScope
+        !same(sorted(old.headDepartments), sorted(member.headDepartments)) ||
+        !same(sorted(old.headProjects), sorted(member.headProjects))
       );
     });
+    // Remove every old post first, so a head handed from one person to another
+    // never meets the one-head-per-department rule halfway through.
     for (const member of changedPositions) {
       const { error: deleteError } = await supabase
         .from("member_positions")
         .delete()
         .eq("member_id", member.id);
       if (deleteError)
-        throw new Error(`member_positions: ${deleteError.message}`);
-      const names = [member.clubRole, member.extraRole].filter(Boolean);
-      const positionRows = names
-        .map((name: string) => {
-          const scopeId = byName(
-            name === "Department Head" ? after.departments : after.projects,
-            member.headScope || "",
-          );
-          return {
-            member_id: member.id,
-            position_id: byName(positionsCatalog, name),
-            department_id: name === "Department Head" ? scopeId : null,
-            project_id: name === "Project Head" ? scopeId : null,
-            assigned_by: authProfile.id,
-          };
-        })
-        .filter((row: any) => row.position_id);
-      await writeTable("member_positions", positionRows);
+        throw new Error(
+          friendlyDbMessage("member_positions", deleteError.message),
+        );
+    }
+    for (const member of changedPositions) {
+      const positionRows: any[] = [];
+      if (["President", "Vice President", "Member"].includes(member.clubRole))
+        positionRows.push({
+          member_id: member.id,
+          position_id: byName(positionsCatalog, member.clubRole),
+          department_id: null,
+          project_id: null,
+          assigned_by: authProfile.id,
+        });
+      if (member.clubRole !== "Member") {
+        (member.headDepartments || []).forEach((name: string) => {
+          const id = byName(after.departments, name);
+          if (id)
+            positionRows.push({
+              member_id: member.id,
+              position_id: byName(positionsCatalog, "Department Head"),
+              department_id: id,
+              project_id: null,
+              assigned_by: authProfile.id,
+            });
+        });
+        (member.headProjects || []).forEach((name: string) => {
+          const id = byName(after.projects, name);
+          if (id)
+            positionRows.push({
+              member_id: member.id,
+              position_id: byName(positionsCatalog, "Project Head"),
+              department_id: null,
+              project_id: id,
+              assigned_by: authProfile.id,
+            });
+        });
+      }
+      await writeTable(
+        "member_positions",
+        positionRows.filter((row: any) => row.position_id),
+      );
     }
   }
 
@@ -1777,41 +1796,17 @@ function deptsOf(m) {
   return m.departments || [m.department].filter(Boolean);
 }
 function memberRoles(m) {
-  const legacyRole =
-    m.clubRole === "Department head" || m.clubRole === "Head"
-      ? "Department Head"
-      : m.clubRole === "Project lead"
-        ? "Project Head"
-        : m.clubRole;
-  const departmentHeadLabels = db.departments
-    .filter((department) => department.head === m.id)
-    .map((department) => `${department.name} Head`);
-  const projectHeadLabels = db.projects
-    .filter((project) => project.lead === m.id)
-    .map((project) => `${project.name} Head`);
-  const labels = [...(m.positionNames || []), legacyRole, m.extraRole].filter(
-    (position) => position && position !== "Member",
+  const labels: string[] = ["President", "Vice President"].filter(
+    (post) => m.clubRole === post || (m.positionNames || []).includes(post),
   );
-  if (departmentHeadLabels.length) {
-    labels.push(...departmentHeadLabels);
-    while (labels.includes("Department Head"))
-      labels.splice(labels.indexOf("Department Head"), 1);
-  } else if (legacyRole === "Department Head" && m.headScope) {
-    labels.push(`${m.headScope} Head`);
-    while (labels.includes("Department Head"))
-      labels.splice(labels.indexOf("Department Head"), 1);
-  }
-  if (projectHeadLabels.length) {
-    labels.push(...projectHeadLabels);
-    while (labels.includes("Project Head"))
-      labels.splice(labels.indexOf("Project Head"), 1);
-  } else if (legacyRole === "Project Head" && m.headScope) {
-    labels.push(`${m.headScope} Head`);
-    while (labels.includes("Project Head"))
-      labels.splice(labels.indexOf("Project Head"), 1);
-  }
-  const unique = [...new Set(labels)];
-  return unique.length ? unique : ["Member"];
+  db.departments
+    .filter((department) => department.head === m.id)
+    .forEach((department) => labels.push(`${department.name} Head`));
+  db.projects
+    .filter((project) => project.lead === m.id)
+    .forEach((project) => labels.push(`${project.name} Head`));
+  if (!labels.length && m.clubRole === "Head") labels.push("Head");
+  return labels.length ? labels : ["Member"];
 }
 function isAdmin() {
   return role === "System admin access";
@@ -2402,18 +2397,9 @@ function renderAdministration() {
     ? pending
         .map(
           (member) => {
-            const plan = member.plan || {};
-            const planned = [
-              plan.clubRole && plan.clubRole !== "Member" ? plan.clubRole : "",
-              plan.extraRole || "",
-              plan.headScope ? `of ${plan.headScope}` : "",
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            const extras = [
-              ...(plan.departments || []),
-              ...(plan.projects || []),
-            ].join(", ");
+            const plan = normalizePlan(member.plan || {});
+            const planned = plan.clubRole !== "Member" ? plan.clubRole : "";
+            const extras = [...plan.departments, ...plan.projects].join(", ");
             const left = member.planExpires
               ? Math.max(
                   0,
@@ -2697,109 +2683,153 @@ function projectChecks(chosen = []) {
     )
     .join("");
 }
-function memberForm(
-  m: any = {
-    name: "",
-    email: "",
-    department: "",
-    departments: [],
-    clubRole: "Member",
-    projects: [],
-  },
-) {
+// Four roles. Anyone who is not a plain Member leads: they can head any number of departments and projects.
+const CLUB_ROLES = ["Member", "Head", "Vice President", "President"];
+// A plan saved before the four-role model had two kinds of head plus one head_scope; read both shapes.
+function normalizePlan(plan: any = {}) {
+  let clubRole = plan.clubRole || "Member";
+  const departments: string[] = [...(plan.departments || [])];
+  const projects: string[] = [...(plan.projects || [])];
+  const scope = plan.headScope || "";
+  if (scope) {
+    if (clubRole === "Department Head" || plan.extraRole === "Department Head")
+      departments.push(scope);
+    if (clubRole === "Project Head" || plan.extraRole === "Project Head")
+      projects.push(scope);
+  }
+  if (clubRole === "Department Head" || clubRole === "Project Head")
+    clubRole = "Head";
+  if (!CLUB_ROLES.includes(clubRole)) clubRole = "Member";
+  return {
+    clubRole,
+    departments: [...new Set(departments)],
+    projects: [...new Set(projects)],
+  };
+}
+// Who already holds President / Vice President (a planned invitation counts too).
+function roleHolder(role: string, memberId: string) {
+  return db.members.find(
+    (x: any) =>
+      x.id !== memberId &&
+      x.status !== "Alumni" &&
+      (x.status === "Pending invitation"
+        ? normalizePlan(x.plan || {}).clubRole === role
+        : x.clubRole === role),
+  );
+}
+// Who already heads this department or project (a planned invitation counts too).
+function scopeHolder(kind: "department" | "project", name: string, memberId: string) {
+  const record: any = (kind === "department" ? db.departments : db.projects).find(
+    (x: any) => x.name === name,
+  );
+  const current = record ? (kind === "department" ? record.head : record.lead) : "";
+  if (current && current !== memberId) return person(current);
+  return db.members.find((x: any) => {
+    if (x.id === memberId || x.status !== "Pending invitation") return false;
+    const planned = normalizePlan(x.plan || {});
+    return (
+      planned.clubRole !== "Member" &&
+      (kind === "department" ? planned.departments : planned.projects).includes(name)
+    );
+  });
+}
+// The rule that nobody overlaps. Returns a sentence to show, or "" when the placement is fine.
+function placementProblem(memberId: string, role: string, depts: string[], projs: string[]) {
+  if (role === "Member")
+    return new Set(depts).size > 1
+      ? "A member belongs to one department only. Choose a single department."
+      : "";
+  if (role === "Head" && !depts.length && !projs.length)
+    return "A head needs at least one department or project to head. Tick at least one.";
+  if (role === "President" || role === "Vice President") {
+    const other = roleHolder(role, memberId);
+    if (other)
+      return `There is already a ${role} (${other.name}). Change their position first.`;
+  }
+  for (const name of depts) {
+    const other = scopeHolder("department", name, memberId);
+    if (other) return `${name} already has a head (${other.name}). Change their position first.`;
+  }
+  for (const name of projs) {
+    const other = scopeHolder("project", name, memberId);
+    if (other) return `${name} already has a head (${other.name}). Change their position first.`;
+  }
+  return "";
+}
+function memberForm(m: any = { name: "", email: "" }) {
   if (!isAdmin()) return;
   // Someone who has not created a password yet is only planned: the position,
   // departments and projects are stored as a plan and applied when they register.
   const pending = !m.id || m.status === "Pending invitation";
-  const src: any = pending
-    ? {
-        clubRole: "Member",
-        extraRole: "",
-        headScope: "",
-        departments: [],
-        projects: [],
-        ...(m.plan || {}),
-      }
-    : m;
-  let depts = db.departments,
-    projects = db.projects,
-    departments = src.departments || [src.department].filter(Boolean),
-    roleNow = src.clubRole || "Member";
-  const full = true;
+  const id = m.id || "";
+  const current = pending
+    ? normalizePlan(m.plan || {})
+    : {
+        clubRole: CLUB_ROLES.includes(m.clubRole) ? m.clubRole : "Member",
+        departments: m.departments || [],
+        projects: m.projects || [],
+      };
+  const leaderNow = current.clubRole !== "Member";
+  // Leaders tick what they head; a member has one department and any number of projects.
+  const headDepartments: string[] = pending ? current.departments : m.headDepartments || [];
+  const headProjects: string[] = pending ? current.projects : m.headProjects || [];
+  const checkedProjects = leaderNow ? headProjects : current.projects;
+  const departmentNow = leaderNow ? "" : current.departments[0] || "";
+  const roleOption = (role: string) => {
+    const other = ["President", "Vice President"].includes(role) ? roleHolder(role, id) : null;
+    return `<option value="${esc(role)}" ${role === current.clubRole ? "selected" : ""} ${other ? "disabled" : ""}>${esc(role)}${other ? ` (taken by ${esc(other.name)})` : ""}</option>`;
+  };
+  const scopeCheck = (kind: "department" | "project", name: string, on: boolean, field: string) => {
+    const other = scopeHolder(kind, name, id);
+    return `<label class="check"><input type="checkbox" name="${field}" value="${esc(name)}" data-holder="${esc(other?.name || "")}" ${on ? "checked" : ""}>${esc(name)}<span class="holder-note quiet"></span></label>`;
+  };
   openModal(
     m.id ? "Edit member" : "Add a member",
-    `<form class="form" id="memberForm"><div class="field"><label>Full name</label><input name="name" required value="${esc(m.name)}" placeholder="Member name"></div><div class="field"><label>Email</label><input type="email" name="email" required value="${esc(m.email)}" placeholder="name@university.edu"></div>${full ? `<div class="field full"><label>Position</label><select name="clubRole" id="memberPosition">${options(["Member", "Department Head", "Project Head", "Vice President", "President"], roleNow)}</select><small class="quiet">${pending ? "Planned position: it takes effect, and shows anywhere, only after they create a password." : "System access is a separate permission, granted only by the global admin."}</small></div><div class="field full hidden" id="extraPositionWrap"><label>Additional position (optional)</label><select name="extraRole" id="extraPosition"><option value="">None</option>${options(["Member", "Department Head", "Project Head"], src.extraRole || "")}</select></div><div class="field full hidden" id="headScopeWrap"><label id="headScopeLabel">Head of</label><select name="headScope" id="headScope"><option value="">Choose one</option></select><small class="quiet">A head role is attached to one department or one project.</small></div><div class="field full hidden" id="memberAssignments"><label>Departments</label><div class="form-checks">${depts.map((d) => `<label class="check"><input type="checkbox" name="departments" value="${esc(d.name)}" ${departments.includes(d.name) ? "checked" : ""}>${esc(d.name)}</label>`).join("")}</div><label>Projects</label><div class="form-checks">${projectChecks(src.projects || [])}</div><small class="quiet">Members can have any number of department and project assignments, or none.</small></div>` : ""}<div class="note field full">${pending ? "Not counted or shown anywhere as a member, head or team member until they create a password. Unaccepted invitations are removed after 14 days." : "Profiles are created by the system admin. Members do not sign themselves up; registration is linked to the email on this profile."}</div><div class="form-actions"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button class="btn lime">${m.id ? "Save member" : "Add member"}</button></div></form>`,
+    `<form class="form" id="memberForm"><div class="field"><label>Full name</label><input name="name" required value="${esc(m.name)}" placeholder="Member name"></div><div class="field"><label>Email</label><input type="email" name="email" required value="${esc(m.email)}" placeholder="name@university.edu"></div><div class="field full"><label>Position</label><select name="clubRole" id="memberPosition">${CLUB_ROLES.map(roleOption).join("")}</select><small class="quiet">${pending ? "Planned position: it takes effect, and shows anywhere, only after they create a password. " : "System access is a separate permission, granted only by the global admin. "}There is one President and one Vice President.</small></div><div class="field full" id="departmentOne"><label>Department</label><select name="department" id="departmentSingle"><option value="">No department</option>${db.departments.map((d: any) => `<option value="${esc(d.name)}" ${d.name === departmentNow ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select><small class="quiet">A member belongs to one department.</small></div><div class="field full hidden" id="departmentMany"><label>Departments they head</label><div class="form-checks">${db.departments.map((d: any) => scopeCheck("department", d.name, headDepartments.includes(d.name), "headDepartments")).join("")}</div><small class="quiet">A department has one head; one person can head several.</small></div><div class="field full" id="projectsWrap"><label id="projectsLabel">Projects</label><div class="form-checks">${db.projects.map((p: any) => scopeCheck("project", p.name, checkedProjects.includes(p.name), "projects")).join("")}</div><small class="quiet" id="projectsHint">A member can be on any number of projects.</small></div><div class="note field full">${pending ? "Not counted or shown anywhere as a member, head or team member until they create a password. Unaccepted invitations are removed after 14 days." : "Profiles are created by the system admin. Members do not sign themselves up; registration is linked to the email on this profile."}</div><div class="form-actions"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button class="btn lime">${m.id ? "Save member" : "Add member"}</button></div></form>`,
   );
-  let sync = () => {
-    let primary = $("memberPosition").value,
-      secondary = $("extraPosition").value,
-      headRole = ["Department Head", "Project Head"].includes(primary)
-        ? primary
-        : secondary,
-      showExtra = ["President", "Vice President"].includes(primary),
-      isMember = primary === "Member",
-      head = $("headScope"),
-      prior = src.headScope || src.department || src.headProject || "";
-    $("extraPositionWrap").classList.toggle("hidden", !showExtra);
-    $("memberAssignments").classList.toggle(
-      "hidden",
-      !isMember && !(showExtra && secondary === "Member"),
-    );
-    $("headScopeWrap").classList.toggle("hidden", !headRole);
-    $("headScopeLabel").textContent =
-      headRole === "Department Head" ? "Department headed" : "Project headed";
-    let opts = headRole === "Department Head" ? depts : projects;
-    head.innerHTML =
-      '<option value="">Choose one</option>' +
-      opts
-        .map(
-          (x) =>
-            `<option value="${esc(x.name)}" ${x.name === prior ? "selected" : ""}>${esc(x.name)}</option>`,
-        )
-        .join("");
+  const formEl = $("memberForm") as HTMLFormElement;
+  const sync = () => {
+    const leader = ($("memberPosition") as HTMLSelectElement).value !== "Member";
+    $("departmentOne").classList.toggle("hidden", leader);
+    $("departmentMany").classList.toggle("hidden", !leader);
+    $("projectsLabel").textContent = leader ? "Projects they head" : "Projects";
+    $("projectsHint").textContent = leader
+      ? "A project has one head; one person can head several."
+      : "A member can be on any number of projects.";
+    formEl.querySelectorAll<HTMLInputElement>("[data-holder]").forEach((box) => {
+      const taken = leader && box.dataset.holder !== "";
+      box.disabled = taken;
+      if (taken) box.checked = false;
+      const note = box.parentElement?.querySelector(".holder-note");
+      if (note) note.textContent = taken ? ` · head: ${box.dataset.holder}` : "";
+    });
   };
-  if (full) {
-    $("memberPosition").onchange = sync;
-    $("extraPosition").onchange = sync;
-    sync();
-  }
-  $("memberForm").onsubmit = async (e) => {
+  ($("memberPosition") as HTMLSelectElement).onchange = sync;
+  sync();
+  formEl.onsubmit = async (e) => {
     e.preventDefault();
-    let f = new FormData(e.target as HTMLFormElement),
-      primary = String(f.get("clubRole") || src.clubRole || "Member"),
-      extra = String(f.get("extraRole") || ""),
-      headRole = ["Department Head", "Project Head"].includes(primary)
-        ? primary
-        : extra,
-      scopeValue = String(f.get("headScope") || ""),
-      memberships = [
-        ...(e.target as HTMLFormElement).querySelectorAll<HTMLInputElement>(
-          "[name=departments]:checked",
-        ),
-      ].map((x) => x.value),
-      assignedProjects = [
-        ...(e.target as HTMLFormElement).querySelectorAll<HTMLInputElement>(
-          "[name=projects]:checked",
+    const f = new FormData(formEl);
+    const role = String(f.get("clubRole") || "Member");
+    const leader = role !== "Member";
+    const ticked = (field: string) =>
+      [
+        ...formEl.querySelectorAll<HTMLInputElement>(
+          `[name=${field}]:checked:not(:disabled)`,
         ),
       ].map((x) => x.value);
-    if (headRole && !scopeValue) {
-      alert("Choose the department or project for this head position.");
+    const depts = leader
+      ? ticked("headDepartments")
+      : [String(f.get("department") || "")].filter(Boolean);
+    const projs = ticked("projects");
+    const problem = placementProblem(id, role, depts, projs);
+    if (problem) {
+      alert(problem);
       return;
     }
+    const name = String(f.get("name") || "").trim();
+    const email = String(f.get("email") || "").trim();
     if (pending) {
-      if (headRole === "Department Head")
-        memberships = [...new Set([...memberships, scopeValue])];
-      if (headRole === "Project Head")
-        assignedProjects = [...new Set([...assignedProjects, scopeValue])];
-      const plan = {
-        clubRole: primary,
-        extraRole: ["President", "Vice President"].includes(primary) ? extra : "",
-        headScope: headRole ? scopeValue : "",
-        departments: memberships,
-        projects: assignedProjects,
-      };
-      const name = String(f.get("name") || "").trim();
-      const email = String(f.get("email") || "").trim();
+      const plan = { clubRole: role, departments: depts, projects: projs };
       const isNew = !m.id;
       let target = m;
       if (isNew) {
@@ -2808,11 +2838,11 @@ function memberForm(
           name,
           email,
           clubRole: "Member",
-          extraRole: "",
           departments: [],
           department: "",
           projects: [],
-          headScope: "",
+          headDepartments: [],
+          headProjects: [],
           status: "Pending invitation",
           plan,
         };
@@ -2839,79 +2869,33 @@ function memberForm(
       render();
       return;
     }
-    // Changing someone's position replaces it: drop every department/project
-    // head link they held before, so the old role does not linger.
-    if (
-      m.id &&
-      (m.clubRole !== primary ||
-        (m.extraRole || "") !== extra ||
-        (m.headScope || "") !== scopeValue)
-    ) {
-      db.departments.forEach((d) => {
-        if (d.head === m.id) d.head = "";
-      });
-      db.projects.forEach((p) => {
-        if (p.lead === m.id) p.lead = "";
-      });
-      m.positionNames = [];
-      // ...and leave the old departments and projects too. Only memberships
-      // newly ticked in this edit (plus the new head scope below) are kept.
-      const oldDepartments: string[] = m.departments || [];
-      const oldProjects: string[] = m.projects || [];
-      memberships = memberships.filter(
-        (name) => !oldDepartments.includes(name),
-      );
-      assignedProjects = assignedProjects.filter(
-        (name) => !oldProjects.includes(name),
-      );
-    }
-    if (headRole === "Department Head") {
-      let d = db.departments.find((x) => x.name === scopeValue);
-      if (d) d.head = m.id || "";
-      memberships = [...new Set([...memberships, scopeValue])];
-    }
-    if (headRole === "Project Head") {
-      let p = db.projects.find((x) => x.name === scopeValue);
-      if (p) p.lead = m.id || "";
-      assignedProjects = [...new Set([...assignedProjects, scopeValue])];
-    }
-    let data = {
-      name: String(f.get("name") || "").trim(),
-      email: String(f.get("email") || "").trim(),
-      clubRole: primary,
-      extraRole: extra,
-      departments: memberships,
-      department: memberships[0] || "",
-      projects: assignedProjects,
-      headScope: scopeValue,
-    };
-    const isNewMember = !m.id;
-    if (m.id) Object.assign(m, data);
-    else db.members.push({ id: uid(), ...data, status: "Pending invitation" });
-    const savedMember = m.id ? m : db.members.at(-1);
-    if (headRole === "Department Head") {
-      let d = db.departments.find((x) => x.name === scopeValue);
-      if (d) d.head = m.id || db.members.at(-1).id;
-    }
-    if (headRole === "Project Head") {
-      let p = db.projects.find((x) => x.name === scopeValue);
-      if (p) p.lead = m.id || db.members.at(-1).id;
-    }
+    // A registered person: leaders head what is ticked (and keep any other placements);
+    // a member has exactly the one department and the projects chosen.
+    const headsD = leader ? depts : [];
+    const headsP = leader ? projs : [];
+    db.departments.forEach((d: any) => {
+      if (headsD.includes(d.name)) d.head = m.id;
+      else if (d.head === m.id) d.head = "";
+    });
+    db.projects.forEach((p: any) => {
+      if (headsP.includes(p.name)) p.lead = m.id;
+      else if (p.lead === m.id) p.lead = "";
+    });
+    const memberDepts = leader ? [...new Set([...(m.departments || []), ...depts])] : depts;
+    const memberProjects = leader ? [...new Set([...(m.projects || []), ...projs])] : projs;
+    Object.assign(m, {
+      name,
+      email,
+      clubRole: role,
+      departments: memberDepts,
+      department: memberDepts[0] || "",
+      projects: memberProjects,
+      headDepartments: headsD,
+      headProjects: headsP,
+      positionNames: ["President", "Vice President"].includes(role) ? [role] : [],
+    });
     closeModal();
-    const saved = await save();
-    if (!saved) return;
-    if (isNewMember) {
-      try {
-        await sendInvitation(savedMember.email);
-        alert(
-          `Profile saved and an invitation was sent to ${savedMember.email}.`,
-        );
-      } catch (error) {
-        alert(
-          `Profile saved as pending. The invitation was not sent: ${error instanceof Error ? error.message : "Check the Supabase email settings."}`,
-        );
-      }
-    }
+    await save();
   };
 }
 function taskForm() {
@@ -3084,6 +3068,33 @@ async function resendMemberInvitation(id: string) {
     );
   }
 }
+// Hands a department or project to a new head (or to nobody). The previous head loses it,
+// the new one gains it, and their role follows, so there is never more than one head.
+function giveHead(kind: "department" | "project", record: any, id: string) {
+  const field = kind === "department" ? "head" : "lead";
+  const listKey = kind === "department" ? "headDepartments" : "headProjects";
+  const previous = person(record[field]);
+  if (record[field] === id) return;
+  record[field] = id;
+  if (previous) {
+    previous[listKey] = (previous[listKey] || []).filter((n: string) => n !== record.name);
+    if (
+      previous.clubRole === "Head" &&
+      !(previous.headDepartments || []).length &&
+      !(previous.headProjects || []).length
+    )
+      previous.clubRole = "Member";
+  }
+  const next = person(id);
+  if (next) {
+    next[listKey] = [...new Set([...(next[listKey] || []), record.name])];
+    if (next.clubRole === "Member") next.clubRole = "Head";
+    if (kind === "department") {
+      next.departments = [...new Set([...(next.departments || []), record.name])];
+      next.department = next.departments[0] || "";
+    } else next.projects = [...new Set([...(next.projects || []), record.name])];
+  }
+}
 // Heads are positions (member_positions), and departments/projects are admin-only tables,
 // so the database accepts this only from a system admin. Executives are not offered it.
 function editLead(type, n) {
@@ -3104,8 +3115,7 @@ function editLead(type, n) {
     let id = String(
       new FormData(e.target as HTMLFormElement).get("lead") || "",
     );
-    if (type === "department") record.head = id;
-    else record.lead = id;
+    giveHead(type === "department" ? "department" : "project", record, id);
     closeModal();
     save();
   };
@@ -3154,12 +3164,17 @@ function assignProjects(id) {
           "[name=projects]:checked",
         ),
       ].map((x) => x.value);
-    m.departments = [
+    const nextDepts = [
       ...new Set([
         ...currentDepts.filter((x) => !editableDepts.includes(x)),
         ...ds,
       ]),
     ];
+    if (m.clubRole === "Member" && nextDepts.length > 1) {
+      alert("A member belongs to one department only. Tick a single department.");
+      return;
+    }
+    m.departments = nextDepts;
     m.department = m.departments[0] || "";
     m.projects = [
       ...new Set([
@@ -3277,11 +3292,17 @@ function importMembersCsv(file) {
         col = (r, k) => r[headers.indexOf(k)]?.trim() || "",
         validRoles = [
           "Member",
-          "Department Head",
-          "Project Head",
+          "Head",
           "Vice President",
           "President",
+          // Older files used two kinds of head with one head_scope.
+          "Department Head",
+          "Project Head",
         ],
+        claimed = new Set<string>(),
+        canon = (list: any[], name: string) =>
+          list.find((x) => x.name.toLowerCase() === String(name).toLowerCase())
+            ?.name || name,
         seen = new Set(db.members.map((m) => m.email.toLowerCase())),
         made = [],
         errors = [];
@@ -3333,44 +3354,44 @@ function importMembersCsv(file) {
           errors.push(
             `Row ${line}: project not found. Use exact project names.`,
           );
-        let headRole = ["Department Head", "Project Head"].includes(position)
-          ? position
-          : extra;
-        if (headRole && !headScope)
-          errors.push(`Row ${line}: a head needs one head_scope.`);
-        if (
-          headRole === "Department Head" &&
-          !db.departments.some(
-            (d) => d.name.toLowerCase() === headScope.toLowerCase(),
-          )
-        )
-          errors.push(`Row ${line}: head_scope must be one department name.`);
-        if (
-          headRole === "Project Head" &&
-          !db.projects.some(
-            (p) => p.name.toLowerCase() === headScope.toLowerCase(),
-          )
-        )
-          errors.push(`Row ${line}: head_scope must be one project name.`);
+        // For President, Vice President and Head the listed departments and projects are the ones they head.
+        const planned = normalizePlan({
+          clubRole: position,
+          extraRole: extra,
+          headScope: headScope ? canon([...db.departments, ...db.projects], headScope) : "",
+          departments: ds.map((n) => canon(db.departments, n)),
+          projects: ps.map((n) => canon(db.projects, n)),
+        });
+        if (headScope && !validRoles.slice(4).includes(position) && !extra)
+          errors.push(`Row ${line}: head_scope is only for the older head positions. List the departments and projects instead.`);
+        const problem = validRoles.includes(position)
+          ? placementProblem("", planned.clubRole, planned.departments, planned.projects)
+          : "";
+        if (problem) errors.push(`Row ${line}: ${problem}`);
+        if (planned.clubRole !== "Member") {
+          const keys = [
+            ...(["President", "Vice President"].includes(planned.clubRole) ? [`role:${planned.clubRole}`] : []),
+            ...planned.departments.map((n) => `department:${n}`),
+            ...planned.projects.map((n) => `project:${n}`),
+          ];
+          const clash = keys.find((k) => claimed.has(k));
+          if (clash)
+            errors.push(`Row ${line}: ${clash.split(":")[1]} is already given to another row in this file.`);
+          keys.forEach((k) => claimed.add(k));
+        }
         if (email) seen.add(email);
         made.push({
           name,
           email,
           clubRole: "Member",
-          extraRole: "",
           departments: [],
           department: "",
           projects: [],
-          headScope: "",
+          headDepartments: [],
+          headProjects: [],
           status: "Pending invitation",
           // Planned placement: applied only when they create their password.
-          plan: {
-            clubRole: position,
-            extraRole: extra,
-            headScope,
-            departments: ds,
-            projects: ps,
-          },
+          plan: planned,
         });
       });
       if (errors.length) {
@@ -3383,27 +3404,6 @@ function importMembersCsv(file) {
       }
       made.forEach((m) => {
         m.id = uid();
-        const plan = m.plan;
-        const canon = (list: any[], name: string) =>
-          list.find((x) => x.name.toLowerCase() === String(name).toLowerCase())
-            ?.name || name;
-        plan.departments = plan.departments.map((n: string) =>
-          canon(db.departments, n),
-        );
-        plan.projects = plan.projects.map((n: string) => canon(db.projects, n));
-        const headRole = ["Department Head", "Project Head"].includes(
-          plan.clubRole,
-        )
-          ? plan.clubRole
-          : plan.extraRole;
-        if (headRole === "Department Head") {
-          plan.headScope = canon(db.departments, plan.headScope);
-          plan.departments = [...new Set([...plan.departments, plan.headScope])];
-        }
-        if (headRole === "Project Head") {
-          plan.headScope = canon(db.projects, plan.headScope);
-          plan.projects = [...new Set([...plan.projects, plan.headScope])];
-        }
         db.members.push(m);
       });
       if (!(await save())) return;
