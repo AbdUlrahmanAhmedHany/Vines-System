@@ -35,6 +35,7 @@ MIGRATIONS = [
     "task-subtasks-system.sql",
     "invited-role-activation-fix.sql",
     "four-roles-uniqueness.sql",
+    "edit-delete-structure.sql",
 ]
 MIGRATIONS += [p.name for p in sorted((SHARED / "migrations").glob("*.sql"))] if (SHARED / "migrations").exists() else []
 

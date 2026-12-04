@@ -2587,7 +2587,104 @@ function structureDetailHtml(kind: string, name: string, withClose: boolean) {
     e.members.length
       ? e.members.map(personRow).join("")
       : '<div class="quiet">No members yet.</div>'
+  }${
+    isAdmin() && SHARED_WRITES_ENABLED
+      ? `<div class="detail-actions"><button type="button" class="btn ghost small" data-action="rename-structure" data-kind="${esc(kind)}" data-name="${esc(name)}">Rename</button><button type="button" class="btn danger small" data-action="delete-structure" data-kind="${esc(kind)}" data-name="${esc(name)}">Delete</button></div>`
+      : ""
   }`;
+}
+// Rename and delete a department or project. Both run as one database step and then reload,
+// because names are used by members, tasks and waiting invitations.
+function structureRecord(kind: string, name: string) {
+  return (kind === "dept" ? db.departments : db.projects).find((x: any) => x.name === name);
+}
+function renameStructure(kind: string, name: string) {
+  const record = structureRecord(kind, name);
+  if (!isAdmin() || !record) return;
+  const word = kind === "dept" ? "department" : "project";
+  openModal(
+    `Rename ${word}`,
+    `<form class="form" id="renameStructureForm"><div class="field full"><label>${word[0].toUpperCase() + word.slice(1)} name</label><input name="name" required maxlength="80" value="${esc(record.name)}"></div><div class="note field full" id="renameStructureError" role="alert" hidden></div><div class="form-actions"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button class="btn lime">Save name</button></div></form>`,
+  );
+  const form = $("renameStructureForm") as HTMLFormElement;
+  (form.elements.namedItem("name") as HTMLInputElement).select();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const next = String(new FormData(form).get("name") || "").trim();
+    const problem = $("renameStructureError");
+    problem.hidden = true;
+    if (!next) {
+      problem.textContent = `Type a name for the ${word}.`;
+      problem.hidden = false;
+      return;
+    }
+    if (next === record.name) return closeModal();
+    const { error } = await supabase.rpc("rename_structure_item", {
+      p_kind: word,
+      p_id: record.id,
+      p_name: next,
+    });
+    if (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+      return;
+    }
+    if (structureSelection?.kind === kind && structureSelection.name === name)
+      structureSelection = { kind, name: next };
+    closeModal();
+    try {
+      await reloadFromDatabase();
+    } finally {
+      render();
+    }
+  };
+}
+function deleteStructure(kind: string, name: string) {
+  const record = structureRecord(kind, name);
+  if (!isAdmin() || !record) return;
+  const word = kind === "dept" ? "department" : "project";
+  const people = (kind === "dept"
+    ? db.members.filter((m: any) => (m.departments || []).includes(name))
+    : db.members.filter((m: any) => (m.projects || []).includes(name))
+  ).length;
+  const tasks = db.tasks.filter((t: any) =>
+    (kind === "dept" ? taskDepartments(t) : taskProjects(t)).includes(name),
+  ).length;
+  const holder = person(kind === "dept" ? record.head : record.lead);
+  const effects = [
+    people ? `${people} member${people === 1 ? " is" : "s are"} removed from it.` : "",
+    holder ? `${holder.name} is no longer its ${kind === "dept" ? "head" : "lead"}.` : "",
+    tasks
+      ? `${tasks} task${tasks === 1 ? " is" : "s are"} linked to it. They are kept and only lose this link. A task with nothing else linked becomes club-wide.`
+      : "",
+    "Planned invitations that list it drop it from their plan.",
+  ].filter(Boolean);
+  openModal(
+    `Delete ${word}`,
+    `<p>Delete <strong>${esc(name)}</strong> permanently?</p><ul style="padding-left:18px;margin:10px 0">${effects.map((i) => `<li>${esc(i)}</li>`).join("")}</ul><p><strong>This cannot be undone.</strong></p><div class="note" id="deleteStructureError" role="alert" hidden></div><div class="form-actions" style="margin-top:16px"><button type="button" class="btn ghost" data-close-modal>Cancel</button><button type="button" class="btn danger" id="confirmDeleteStructure">Delete ${word}</button></div>`,
+  );
+  $("confirmDeleteStructure").onclick = async () => {
+    const button = $("confirmDeleteStructure") as HTMLButtonElement;
+    button.disabled = true;
+    const { error } = await supabase.rpc("delete_structure_item", {
+      p_kind: word,
+      p_id: record.id,
+    });
+    if (error) {
+      const problem = $("deleteStructureError");
+      problem.textContent = error.message;
+      problem.hidden = false;
+      button.disabled = false;
+      return;
+    }
+    structureSelection = null;
+    closeModal();
+    try {
+      await reloadFromDatabase();
+    } finally {
+      render();
+    }
+  };
 }
 function renderStructureDetail() {
   const panel = $("structureDetail");
@@ -3463,6 +3560,12 @@ document.addEventListener("click", (event) => {
   switch (target.dataset.action) {
     case "view-profile":
       viewProfile(target.dataset.id || "");
+      break;
+    case "rename-structure":
+      renameStructure(target.dataset.kind || "", target.dataset.name || "");
+      break;
+    case "delete-structure":
+      deleteStructure(target.dataset.kind || "", target.dataset.name || "");
       break;
     case "edit-member":
       editMember(target.dataset.id || "");
