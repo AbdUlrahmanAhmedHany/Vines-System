@@ -105,6 +105,30 @@
     window.__calls.push(["rpc", name, a]);
     if (window.__RPC_FAIL && window.__RPC_FAIL[name]) return reply({ message: window.__RPC_FAIL[name] }, 400);
     var task = function (id) { return DATA.tasks.filter(function (t) { return t.id === id; })[0]; };
+    if (name === "rename_structure_item" || name === "delete_structure_item") {
+      var dept = a.p_kind === "department";
+      var list = dept ? DATA.departments : DATA.projects;
+      var row = list.filter(function (x) { return x.id === a.p_id; })[0];
+      if (!row) return reply({ message: "That " + a.p_kind + " no longer exists." }, 400);
+      if (name === "rename_structure_item") {
+        var nn = String(a.p_name || "").trim();
+        if (list.some(function (x) { return x.id !== a.p_id && x.name.toLowerCase() === nn.toLowerCase(); })) return reply({ message: "A " + a.p_kind + " called \"" + nn + "\" already exists." }, 400);
+        row.name = nn;
+        return reply(null, 204);
+      }
+      if (dept) {
+        DATA.departments = DATA.departments.filter(function (x) { return x.id !== a.p_id; });
+        DATA.member_departments = DATA.member_departments.filter(function (x) { return x.department_id !== a.p_id; });
+        DATA.task_departments = DATA.task_departments.filter(function (x) { return x.department_id !== a.p_id; });
+        DATA.member_positions = DATA.member_positions.filter(function (x) { return x.department_id !== a.p_id; });
+      } else {
+        DATA.projects = DATA.projects.filter(function (x) { return x.id !== a.p_id; });
+        DATA.project_assignments = DATA.project_assignments.filter(function (x) { return x.project_id !== a.p_id; });
+        DATA.task_projects = DATA.task_projects.filter(function (x) { return x.project_id !== a.p_id; });
+        DATA.member_positions = DATA.member_positions.filter(function (x) { return x.project_id !== a.p_id; });
+      }
+      return reply(null, 204);
+    }
     if (name === "get_task_progress") {
       return reply((a.p_task_ids || []).map(function (id) {
         var kids = DATA.tasks.filter(function (t) { return t.parent_task_id === id; });
